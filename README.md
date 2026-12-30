@@ -8,7 +8,7 @@
 
 ## 下载与运行
 
-1. 打开本仓库的 **Releases**，在对应版本的 **Assets** 中下载文件名以 `windows-x64.zip` 结尾的压缩包。GitHub 自动生成的 `Source code` 只包含源码。
+1. 打开本仓库的 [**Releases**](https://github.com/Senshui163/myune_music_desktop_lyrics/releases)，在对应版本的 **Assets** 中下载文件名以 `windows-x64.zip` 结尾的压缩包。GitHub 自动生成的 `Source code` 只包含源码。
 2. 先退出正在运行的原版，将 ZIP 完整解压到独立目录。两个版本会共用原有歌单和偏好设置。
 3. 打开 `MyuneMusic` 里的 **`myune_music.exe`**。请保留同目录的 `MyuneLyrics.exe`、DLL 及 `data` 文件夹。
 
