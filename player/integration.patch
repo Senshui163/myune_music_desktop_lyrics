@@ -1,0 +1,204 @@
+diff --git a/README.md b/README.md
+index 730eec2..d02da5e 100644
+--- a/README.md
++++ b/README.md
+@@ -97,8 +97,11 @@ sudo apt install keybinder-3.0
+ ---
+ 
+ ## 🎶 桌面歌词
+-由于 [Flutter](https://flutter.dev/) 暂不支持多窗口功能，因此暂未提供桌面歌词
+-可使用以下第三方工具替代：
++此 Windows 修改版自带置顶透明歌词窗。首次运行默认开启，在「设置 → 常规 → 桌面歌词」或歌曲详情页的「词」按钮切换。右键托盘图标也可显示、隐藏、锁定和解锁。
++
++拖动歌词移动窗口，滚轮调整字号。鼠标移到文字上可换色、复位或关闭。原文在上，已有的中文译文在下，繁体译文会转为简体。没有译文的行仅显示原文。双语 LRC 的两行请使用相同时间戳。
++
++Windows 构建时会用系统自带的 .NET Framework C# 编译器生成 MyuneLyrics.exe。请将它与 myune_music.exe 一起分发。其他平台仍可选用第三方工具。
+ 
+ * [Lyricify Lite](https://apps.microsoft.com/detail/9nltpsv395k2)
+ * [BetterLyrics](https://apps.microsoft.com/detail/9p1wcd1p597r)
+diff --git a/lib/lyrics/parser/lyric_converter.dart b/lib/lyrics/parser/lyric_converter.dart
+index 0a1058d..3367062 100644
+--- a/lib/lyrics/parser/lyric_converter.dart
++++ b/lib/lyrics/parser/lyric_converter.dart
+@@ -204,6 +204,15 @@ class LyricConverter {
+               ? Duration(milliseconds: parsedLine.endMs)
+               : null,
+           texts: texts,
++          desktopTranslation: parsedLine.translations.isEmpty
++              ? matchedTransText
++              : _selectPreferredSubLine(parsedLine.translations, const [
++                  'zh-Hans',
++                  'zh-CN',
++                  'zh',
++                  'zh-Hant',
++                  'zh-TW',
++                ])?.text,
+           tokens: tokensList.isNotEmpty ? tokensList : null,
+           karaokeTextIndices: karaokeTextIndices.isNotEmpty
+               ? karaokeTextIndices
+diff --git a/lib/main.dart b/lib/main.dart
+index 385bdcf..0e7e335 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -51,6 +51,7 @@ import 'services/license_service.dart';
+ import 'window/app_window.dart';
+ import 'window/linux_window_helper.dart';
+ import 'window/single_instance.dart';
++import 'window/desktop_lyrics.dart';
+ 
+ /// 当前窗口状态管理器，供 MaterialApp.builder 里上报 Flutter 视图尺寸用。
+ WindowStateManager? _windowState;
+@@ -169,6 +170,14 @@ void main() async {
+             context.read<NotificationService>(),
+           ),
+         ),
++        if (Platform.isWindows)
++          ChangeNotifierProvider(
++            lazy: false,
++            create: (context) => DesktopLyrics(
++              context.read<PlaylistContentNotifier>(),
++              context.read<NotificationService>(),
++            ),
++          ),
+         ChangeNotifierProvider<StatisticsManager>.value(value: statsManager),
+         ChangeNotifierProvider(create: (_) => NavigationNotifier()),
+       ],
+@@ -274,6 +283,11 @@ class _MyAppState extends State<MyApp> {
+         _addTrayMenuItem(menu, '下一首', () => _playlistNotifier.playNext());
+         menu.addSeparator();
+         _addTrayMenuItem(menu, '显示窗口', _showWindow);
++        if (Platform.isWindows) {
++          final lyrics = context.read<DesktopLyrics>();
++          _addTrayMenuItem(menu, '显示 / 隐藏桌面歌词', lyrics.toggle);
++          _addTrayMenuItem(menu, '锁定 / 解锁桌面歌词', lyrics.toggleLock);
++        }
+         menu.addSeparator();
+         _addTrayMenuItem(menu, '退出', () async {
+           await _windowState?.flushPendingWindowSize();
+diff --git a/lib/page/playlist/playlist_models.dart b/lib/page/playlist/playlist_models.dart
+index 6f60842..b1b248d 100644
+--- a/lib/page/playlist/playlist_models.dart
++++ b/lib/page/playlist/playlist_models.dart
+@@ -207,6 +207,9 @@ class LyricLine {
+   final Duration timestamp;
+   final Duration? endTime;
+   final List<String> texts;
++  // TTML may have more than one translation. Keep the desktop choice
++  // independent from the player's UI locale. Plain LRC has no language tags.
++  final String? desktopTranslation;
+ 
+   final List<List<LyricToken>>? tokens;
+ 
+@@ -226,6 +229,7 @@ class LyricLine {
+     required this.timestamp,
+     this.endTime,
+     required this.texts,
++    this.desktopTranslation,
+     this.tokens,
+     this.karaokeTextIndices,
+     this.isInterlude = false,
+@@ -291,6 +295,7 @@ class LyricLine {
+       timestamp: timestamp ?? this.timestamp,
+       endTime: endTime ?? this.endTime,
+       texts: texts ?? this.texts,
++      desktopTranslation: desktopTranslation,
+       tokens: clearTokens ? null : (tokens ?? this.tokens),
+       karaokeTextIndices: clearKaraokeTextIndices
+           ? null
+diff --git a/lib/page/setting/tabs/general_tab.dart b/lib/page/setting/tabs/general_tab.dart
+index 4860169..42e4883 100644
+--- a/lib/page/setting/tabs/general_tab.dart
++++ b/lib/page/setting/tabs/general_tab.dart
+@@ -1,4 +1,7 @@
++import 'dart:io';
++
+ import 'package:material_ui/material_ui.dart';
++import '../../../window/desktop_lyrics.dart';
+ import 'package:provider/provider.dart';
+ import 'package:url_launcher/url_launcher.dart';
+ import 'package:markdown_widget/markdown_widget.dart';
+@@ -246,6 +249,26 @@ class _GeneralTabState extends State<GeneralTab> {
+             }
+           },
+         ),
++        if (Platform.isWindows)
++          Consumer<DesktopLyrics>(
++            builder: (context, lyrics, _) => Column(
++              children: [
++                SwitchListTile(
++                  title: const Text('桌面歌词'),
++                  subtitle: const Text('原文在上，简体中文译文在下。拖动歌词移动，滚轮调整字号。'),
++                  value: lyrics.enabled,
++                  onChanged: (v) => lyrics.setEnabled(v),
++                ),
++                if (lyrics.enabled)
++                  SwitchListTile(
++                    title: const Text('锁定桌面歌词'),
++                    subtitle: const Text('鼠标可直接点击下方窗口。右键播放器托盘图标也可解锁。'),
++                    value: lyrics.locked,
++                    onChanged: (_) => lyrics.toggleLock(),
++                  ),
++              ],
++            ),
++          ),
+         // 是否启用从网络获取歌词
+         SwitchListTile(
+           title: const Row(
+diff --git a/lib/widgets/song_detail_page/app_window_title_bar.dart b/lib/widgets/song_detail_page/app_window_title_bar.dart
+index a0769d7..a78f4f4 100644
+--- a/lib/widgets/song_detail_page/app_window_title_bar.dart
++++ b/lib/widgets/song_detail_page/app_window_title_bar.dart
+@@ -1,4 +1,7 @@
++import 'dart:io';
++
+ import 'package:material_ui/material_ui.dart';
++import '../../window/desktop_lyrics.dart';
+ import 'package:window_manager/window_manager.dart';
+ import 'package:provider/provider.dart';
+ import '../../page/setting/settings_provider.dart';
+@@ -41,6 +44,24 @@ class AppWindowTitleBar extends StatelessWidget {
+                   tooltip: '歌词设置',
+                   padding: EdgeInsets.zero,
+                 ),
++                if (Platform.isWindows)
++                  Consumer<DesktopLyrics>(
++                    builder: (_, lyrics, _) => IconButton(
++                      visualDensity: VisualDensity.compact,
++                      tooltip: lyrics.enabled ? '关闭桌面歌词' : '开启桌面歌词',
++                      icon: Text(
++                        '词',
++                        style: TextStyle(
++                          fontWeight: FontWeight.bold,
++                          color: lyrics.enabled
++                              ? Theme.of(context).colorScheme.primary
++                              : null,
++                        ),
++                      ),
++                      onPressed: lyrics.toggle,
++                      padding: EdgeInsets.zero,
++                    ),
++                  ),
+                 Image.asset(
+                   'assets/images/icon/icon.png',
+                   width: 21,
+diff --git a/windows/CMakeLists.txt b/windows/CMakeLists.txt
+index 3f5faed..d0b1ff6 100644
+--- a/windows/CMakeLists.txt
++++ b/windows/CMakeLists.txt
+@@ -53,6 +53,7 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
+ 
+ # Application build; see runner/CMakeLists.txt.
+ add_subdirectory("runner")
++add_subdirectory("lyrics")
+ 
+ 
+ # Generated plugin build rules, which manage building the plugins and adding
+@@ -76,6 +77,8 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
+ 
+ install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
+   COMPONENT Runtime)
++install(FILES "${CMAKE_CURRENT_BINARY_DIR}/lyrics/MyuneLyrics.exe"
++  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+ 
+ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
+   COMPONENT Runtime)
